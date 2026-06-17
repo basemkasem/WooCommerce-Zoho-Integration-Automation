@@ -1,0 +1,109 @@
+void schedule.OrderMapping()
+{
+	live_link_username = "microphone";
+	live_link_password = "useful";
+	auth_string = live_link_username + ":" + live_link_password;
+	encoded_auth = zoho.encryption.base64Encode(auth_string);
+	woo_headers = Map();
+	woo_headers.put("Authorization","Basic " + encoded_auth);
+	consumer_key = "ck_*****************************************";
+	consumer_secret = "cs_***************************************";
+	woo_orders_url = "https://temporary-acoustics.localsite.io/wp-json/wc/v3/orders?consumer_key=" + consumer_key + "&consumer_secret=" + consumer_secret;
+	woo_response = invokeurl
+	[
+		url :woo_orders_url
+		type :GET
+		headers:woo_headers
+	];
+	orders_list = woo_response.toList();
+	processed_emails = List();
+	// to keep last changes of the same email with different contact details.
+	for each  order in orders_list
+	{
+		billing_info = order.get("billing");
+		first_name = billing_info.get("first_name");
+		last_name = billing_info.get("last_name");
+		email = billing_info.get("email");
+		phone = billing_info.get("phone");
+		order_total = order.get("total").toDecimal();
+		order_id = order.get("id");
+		order_status = order.get("status");
+		line_items = order.get("line_items");
+		product_details = List();
+		for each  item in line_items
+		{
+			item_name = item.get("name");
+			item_qty = item.get("quantity");
+			product_details.add(item_name + " (x" + item_qty + ")");
+		}
+		products_string = "Items: " + product_details.toString(", ");
+		existing_contacts = zoho.crm.searchRecords("Contacts","(Email:equals:" + email + ")");
+		contact_crm_id = "";
+		if(existing_contacts.size() > 0)
+		{
+			contact_crm_id = existing_contacts.get(0).get("id");
+			if(!processed_emails.contains(email))
+			{
+				contact_payload = Map();
+				contact_payload.put("First_Name",first_name);
+				contact_payload.put("Last_Name",last_name);
+				contact_payload.put("Email",email);
+				contact_payload.put("Phone",phone);
+				processed_emails.add(email);
+				update_response = zoho.crm.updateRecord("Contacts",contact_crm_id,contact_payload);
+				info "Update Contact Response: " + update_response;
+			}
+		}
+		else
+		{
+			contact_payload = Map();
+			contact_payload.put("First_Name",first_name);
+			contact_payload.put("Last_Name",last_name);
+			contact_payload.put("Email",email);
+			contact_payload.put("Phone",phone);
+			processed_emails.add(email);
+			create_contact_response = zoho.crm.createRecord("Contacts",contact_payload);
+			contact_crm_id = create_contact_response.get("id");
+		}
+		deal_stage = "Qualification";
+		if(order_status == "completed")
+		{
+			deal_stage = "Closed Won";
+		}
+		else if(order_status == "processing")
+		{
+			deal_stage = "Negotiation/Review";
+		}
+		else if(order_status == "pending" || order_status == "on-hold")
+		{
+			deal_stage = "Qualification";
+		}
+		else if(order_status == "cancelled" || order_status == "failed" || order_status == "refunded" || order_status == "trash")
+		{
+			deal_stage = "Closed Lost";
+		}
+		existing_deals = zoho.crm.searchRecords("Deals","(Deal_Name:equals:WooCommerce Order #" + order_id + ")");
+		deal_crm_id = "";
+		if(existing_deals.size() > 0)
+		{
+			deal_crm_id = existing_deals.get(0).get("id");
+			deal_update_payload = Map();
+			deal_update_payload.put("Stage",deal_stage);
+			deal_update_payload.put("Description",products_string);
+			update_deal_response = zoho.crm.updateRecord("Deals",deal_crm_id,deal_update_payload);
+			info "Updated Stage for Order #" + order_id + " to " + deal_stage;
+		}
+		else
+		{
+			deal_payload = Map();
+			deal_payload.put("Deal_Name","WooCommerce Order #" + order_id);
+			deal_payload.put("Stage",deal_stage);
+			deal_payload.put("Amount",order_total);
+			deal_payload.put("Contact_Name",contact_crm_id);
+			deal_payload.put("Description",products_string);
+			create_deal_response = zoho.crm.createRecord("Deals",deal_payload);
+			info "Processed Order #" + order_id + " for " + email;
+			info "Deal Creation Status: " + create_deal_response;
+		}
+	}
+}
